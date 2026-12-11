@@ -12,6 +12,22 @@ function tailOf(chunks: string[], max?: number): string {
   return tail.text();
 }
 
+/** Whether `text` holds half of a character with the other half missing, which a reader cannot decode. */
+function loneSurrogate(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+
+  return false;
+}
+
 describe('boundedTail', () => {
   it('is empty when nothing was pushed', () => {
     expect(tailOf([])).toBe('');
@@ -72,5 +88,31 @@ describe('the start and the end of a stream', () => {
 
   it('keeps the start and the end of a longer one, a newline where the middle was', () => {
     expect(endsOf(['abc', 'defgh', 'ijk', 'lm'])).toBe('abcd\nklm');
+  });
+
+  it('keeps a stream that meets its budgets inside one character whole', () => {
+    // Its seven code units fit head 4 + tail 3, and the cut would fall between the halves of the 😀 at units 4 and 5.
+    expect(endsOf(['abc😀xy'])).toBe('abc😀xy');
+  });
+
+  it('keeps that stream whole however the chunks fall between the halves', () => {
+    expect(endsOf(['abc\ud83d', '\ude00xy'])).toBe('abc😀xy');
+    expect(endsOf(['abc', '😀xy'])).toBe('abc😀xy');
+    expect(endsOf(['a', 'bc', '😀', 'x', 'y'])).toBe('abc😀xy');
+  });
+
+  it('cuts a longer stream between characters at both edges', () => {
+    // The head would take the high half of the 😀 on its own, and the end would start with the low half.
+    const text = endsOf(['abc😀xyz']);
+
+    expect(text).toBe('abc\nxyz');
+    expect(loneSurrogate(text)).toBe(false);
+  });
+
+  it('leaves no half character at the head across many characters of two units', () => {
+    const text = endsOf(['😀'.repeat(10)]);
+
+    expect(text).toBe('😀😀\n😀');
+    expect(loneSurrogate(text)).toBe(false);
   });
 });

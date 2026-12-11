@@ -43,12 +43,26 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
     },
     text() {
       const joined = chunks.join('');
-      const first = joined.charCodeAt(0);
 
       // A low surrogate first is the second half of a character whose first half was cut.
-      return first >= 0xdc00 && first <= 0xdfff ? joined.slice(1) : joined;
+      return isLowSurrogate(joined.charCodeAt(0)) ? joined.slice(1) : joined;
     },
   };
+}
+
+/** Whether `code` is the first half of a character that UTF-16 writes as two code units. */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/** Whether `code` is the second half of a character that UTF-16 writes as two code units. */
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** `at`, moved back one unit where the cut there would separate the two halves of one character. */
+function cutBetweenCharacters(text: string, at: number): number {
+  return isHighSurrogate(text.charCodeAt(at - 1)) && isLowSurrogate(text.charCodeAt(at)) ? at - 1 : at;
 }
 
 /**
@@ -57,6 +71,9 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
  */
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
+  // A stream that still fits both budgets is kept whole: cut between its head and its tail, a character written as two
+  // code units could lose one half to each side.
+  let whole = '';
   let start = '';
   let pushed = 0;
   const end = boundedTail(tail);
@@ -64,14 +81,36 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
   return {
     push(chunk) {
       pushed += chunk.length;
+
+      if (pushed <= head + tail) {
+        whole += chunk;
+
+        return;
+      }
+
+      if (whole) {
+        // It outgrew both budgets: cut it once, on a character boundary, into the head it keeps and the end it passes on.
+        start = whole.slice(0, cutBetweenCharacters(whole, head));
+        end.push(whole.slice(start.length));
+        whole = '';
+      }
+
       const room = head - start.length;
 
-      if (room > 0) start += chunk.slice(0, room);
+      if (room <= 0) {
+        end.push(chunk);
 
-      if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
+        return;
+      }
+
+      const kept = cutBetweenCharacters(chunk, room);
+
+      start += chunk.slice(0, kept);
+
+      if (kept < chunk.length) end.push(chunk.slice(kept));
     },
     text() {
-      return pushed > head + tail ? `${start}\n${end.text()}` : `${start}${end.text()}`;
+      return pushed > head + tail ? `${start}\n${end.text()}` : whole;
     },
   };
 }
